@@ -14,6 +14,9 @@ import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
+import android.net.Uri;
+import android.provider.Settings;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -37,6 +40,10 @@ import java.util.List;
 
 /** Rückfahrkamera: links 3D-Swift, rechts großes, verbessertes Kamerabild mit Hilfslinien. */
 public class MainActivity extends Activity implements CameraRenderer.Callback {
+
+    /** Für den Wächter: ist unsere App gerade vorne? */
+    static volatile boolean foreground;
+    static volatile long lastPauseAt;
 
     private static final String[] COLOR_NAMES = {"Burgund (dein Swift)", "Schwarz", "Weiß", "Silber", "Rot", "Blau"};
     private static final float[][] COLORS = {
@@ -131,6 +138,31 @@ public class MainActivity extends Activity implements CameraRenderer.Callback {
                 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
         }
+        askOverlayIfNeeded();
+    }
+
+    /** Ohne "Über anderen Apps einblenden" darf Android 10 die App nicht aus dem Hintergrund öffnen. */
+    private void askOverlayIfNeeded() {
+        if (Build.VERSION.SDK_INT < 23 || !prefs.getBoolean("autoOpen", true)) return;
+        if (Settings.canDrawOverlays(this)) return;
+        if (prefs.getBoolean("overlayAsked", false)) return;
+        prefs.edit().putBoolean("overlayAsked", true).apply();
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Beim Rückwärtsgang öffnen")
+                .setMessage("Damit die App beim Rückwärtsgang automatisch erscheint, erlaube bitte "
+                        + "„Über anderen Apps einblenden“ für Rückfahrkamera.")
+                .setPositiveButton("Erlauben", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Throwable t) {
+                            showStatus("Einstellung nicht gefunden – bitte manuell unter Apps erlauben", false);
+                        }
+                    }
+                })
+                .setNegativeButton("Später", null)
+                .show();
     }
 
     private void applyPrefs() {
@@ -148,6 +180,8 @@ public class MainActivity extends Activity implements CameraRenderer.Callback {
         carRenderer.yaw = prefs.getFloat("yaw", 35f);
         carRenderer.pitch = prefs.getFloat("pitch", 24f);
         carView.requestRender();
+        if (prefs.getBoolean("autoOpen", true)) ReverseWatchService.start(this);
+        else stopService(new Intent(this, ReverseWatchService.class));
     }
 
     @Override
@@ -159,6 +193,7 @@ public class MainActivity extends Activity implements CameraRenderer.Callback {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        foreground = true;
         hideSystemUi();
         carView.onResume();
         camView.onResume();
@@ -169,6 +204,8 @@ public class MainActivity extends Activity implements CameraRenderer.Callback {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        foreground = false;
+        lastPauseAt = SystemClock.elapsedRealtime();
         controller.stop();
         pendingSt = null;
         camView.onPause();
@@ -200,6 +237,7 @@ public class MainActivity extends Activity implements CameraRenderer.Callback {
                     @Override public void onCameraReady(String id, Size size) {
                         camRenderer.camW = size.getWidth();
                         camRenderer.camH = size.getHeight();
+                        prefs.edit().putString("lastCam", id).apply();
                     }
                 });
     }
@@ -259,6 +297,7 @@ public class MainActivity extends Activity implements CameraRenderer.Callback {
         });
         box.addView(spinner);
 
+        toggle(box, "Beim Rückwärtsgang automatisch öffnen", "autoOpen", true);
         toggle(box, "Bild spiegeln", "mirror", false);
         toggle(box, "Bild ganz füllen (aus = ganzes Bild mit Rand)", "fill", true);
         slider(box, "Bildverbesserung (Helligkeit, Kontrast, Schärfe)", "enhance", 60);

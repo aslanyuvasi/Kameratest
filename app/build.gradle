@@ -14,6 +14,19 @@ android {
         versionName '2.0'
     }
 
+    signingConfigs {
+        fest {
+            storeFile file('rueckcam.jks')
+            storePassword 'rueckcam123'
+            keyAlias 'rueckcam'
+            keyPassword 'rueckcam123'
+        }
+    }
+
+    buildTypes {
+        debug { signingConfig signingConfigs.fest }
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
